@@ -1,4 +1,5 @@
 import { finishSessionTimer } from '../services/xp-session-time.service';
+import { finishPairTimer } from '../services/xp-pair-timer.service';
 import { Response } from 'express';
 import {
   validateXpSessionDuration,
@@ -27,6 +28,31 @@ import {
 import { runTddExecution } from '../services/xp-tdd-runner.prisma';
 import { DockerTddExecutor } from '../services/xp-tdd-docker-executor';
 import { isTddExecutorEnabled } from '../services/xp-tdd-config';
+import type { PairSessionStatus } from '@prisma/client';
+
+function pairCompletionConflict(res: Response, status?: PairSessionStatus) {
+  if (status === 'COMPLETED') {
+    return res.status(409).json({
+      success: false,
+      code: 'PAIR_SESSION_ALREADY_COMPLETED',
+      message: 'Esta sessão já foi concluída.',
+    });
+  }
+
+  if (status === 'CANCELLED') {
+    return res.status(409).json({
+      success: false,
+      code: 'PAIR_SESSION_NOT_ACTIVE',
+      message: 'Esta sessão não está ativa.',
+    });
+  }
+
+  return res.status(409).json({
+    success: false,
+    code: 'PAIR_SESSION_VERSION_CONFLICT',
+    message: 'A sessão foi modificada por outra operação. Atualize e tente novamente.',
+  });
+}
 
 export class XpController {
   // Pair Programming
@@ -186,66 +212,43 @@ export class XpController {
         });
       }
 
-      const userEmail = user.email?.toLowerCase();
-
-      const project = await prisma.project.findFirst({
-        where: {
-          id: session.projectId,
-          OR: [
-            { adminId: user.id },
-            ...(userEmail ? [{ adminEmail: userEmail }] : []),
-            {
-              members: {
-                some: {
-                  OR: [
-                    { userId: user.id },
-                    ...(userEmail ? [{ email: userEmail }] : []),
-                  ],
-                },
-              },
-            },
-          ],
-        },
-        select: { id: true },
-      });
-
-      if (!project) {
+      if (!(await hasXpProjectAccess(session.projectId, user))) {
         return res.status(403).json({
           success: false,
           message: 'Você não possui permissão para concluir esta sessão.',
         });
       }
 
-      const finishedTimer = finishSessionTimer({
-        sessionTimerStatus: session.sessionTimerStatus,
-        sessionElapsedSeconds: session.sessionElapsedSeconds,
-        sessionTimerStartedAt: session.sessionTimerStartedAt,
-      });
+      if (session.status !== 'ACTIVE') {
+        return pairCompletionConflict(res, session.status);
+      }
 
-      const result = await prisma.pairSession.updateMany({
+      const completedAt = new Date();
+      const [updatedSession] = await prisma.pairSession.updateManyAndReturn({
         where: {
           id,
           projectId: session.projectId,
           status: 'ACTIVE',
           sessionTimerVersion: session.sessionTimerVersion,
+          timerVersion: session.timerVersion,
         },
         data: {
           status: 'COMPLETED',
-          ...finishedTimer,
+          completedAt,
+          ...finishSessionTimer(session, completedAt),
+          ...finishPairTimer(session, completedAt),
           sessionTimerVersion: { increment: 1 },
+          timerVersion: { increment: 1 },
         },
       });
 
-      if (result.count === 0) {
-        return res.status(409).json({
-          success: false,
-          message: 'Esta sessão não está ativa ou já foi concluída.',
+      if (!updatedSession) {
+        const current = await prisma.pairSession.findUnique({
+          where: { id, projectId: session.projectId },
+          select: { status: true },
         });
+        return pairCompletionConflict(res, current?.status);
       }
-
-      const updatedSession = await prisma.pairSession.findUnique({
-        where: { id },
-      });
 
       return res.status(200).json({
         success: true,

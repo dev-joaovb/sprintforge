@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useLayoutEffect } from 'react';
 import { useProject } from '../../context/ProjectContext';
+import { createPairOperations, getPairParticipantName, type PairOperationKey } from '../../context/pair-session-state';
 import type { PairSession } from '../../types';
 import { ProjectMethodologyBar } from '../shared/ProjectMethodologyBar';
 import { MethodologyGuideModal } from '../shared/MethodologyGuideModal';
@@ -12,6 +13,13 @@ import {
   HelpCircle, BarChart2,
 } from 'lucide-react';
 
+type PairOperationChannel = 'rotation' | 'effective' | 'completion';
+
+const emptyPairOperationView = {
+  pending: new Set<PairOperationKey>(),
+  errors: { rotation: null, effective: null, completion: null } as Record<PairOperationChannel, string | null>,
+};
+
 interface XPModuleProps {
   onOpenTaskModal?: () => void;
   onToggleChat?: () => void;
@@ -19,8 +27,8 @@ interface XPModuleProps {
 
 export const XPModule: React.FC<XPModuleProps> = ({ onOpenTaskModal, onToggleChat }) => {
   const {
-    activeProjectId, teamMembers, pairSessions, addPairSession, updatePairStatus, updatePairTimer,
-    updateSessionTimer,
+    activeProjectId, teamMembers, pairSessions, addPairSession, completePairSession, updatePairTimer,
+    updateSessionTimer, pairScope,
     tddTests, tddLoadError, addTddTest, toggleTddStatus, runTddTest, ciBuilds,
   } = useProject();
 
@@ -67,12 +75,48 @@ export const XPModule: React.FC<XPModuleProps> = ({ onOpenTaskModal, onToggleCha
   const [pairCreating, setPairCreating] = useState(false);
   const [pairCreationError, setPairCreationError] = useState<string | null>(null);
   const [showPairForm, setShowPairForm] = useState(false);
-  const [timerSeconds, setTimerSeconds] = useState(25 * 60);
+  const [rotationTick, setRotationTick] = useState<{
+    scope: typeof pairScope; sessionId: string; endsAt: string; seconds: number;
+  } | null>(null);
   const [selectedPairSessionId, setSelectedPairSessionId] = useState<string | null>(null);
-  const [completingSessionId, setCompletingSessionId] = useState<string | null>(null);
-  const [pairCompletionError, setPairCompletionError] = useState<string | null>(null);
-  const [timerBusy, setTimerBusy] = useState(false);
-  const [timerError, setTimerError] = useState<string | null>(null);
+  const pairOperations = useMemo(createPairOperations, [pairScope]);
+  const [pairOperationView, setPairOperationView] = useState({
+    owner: pairOperations, ...emptyPairOperationView,
+  });
+  const { pending, errors } = pairOperationView.owner === pairOperations
+    ? pairOperationView : emptyPairOperationView;
+  const timerBusy = pending.has('rotation');
+  const sessionTimerBusy = pending.has('effective');
+  const timerError = errors.rotation;
+  const sessionTimerError = errors.effective;
+  const pairCompletionError = errors.completion;
+
+  useLayoutEffect(() => {
+    pairOperations.activate();
+    return () => pairOperations.clear();
+  }, [pairOperations]);
+
+  const executePairOperation = (
+    key: PairOperationKey,
+    channel: PairOperationChannel,
+    execute: () => Promise<void>,
+    fallback: string
+  ) => pairOperations.run(key, execute, (busy, error) => {
+    setPairOperationView((previous) => {
+      const view = previous.owner === pairOperations ? previous : emptyPairOperationView;
+      const nextPending = new Set(view.pending);
+      if (busy) nextPending.add(key);
+      else nextPending.delete(key);
+
+      const message = error instanceof Error ? error.message : fallback;
+      return {
+        owner: pairOperations,
+        pending: nextPending,
+        errors: busy || error !== null
+          ? { ...view.errors, [channel]: busy ? null : message } : view.errors,
+      };
+    });
+  });
 
   const selectedPairSession = pairSessions.find(
     (session) =>
@@ -80,11 +124,13 @@ export const XPModule: React.FC<XPModuleProps> = ({ onOpenTaskModal, onToggleCha
       session.projectId === activeProjectId &&
       session.status === 'ACTIVE'
   ) ?? null;
+  const selectedPairCompleting = Boolean(
+    selectedPairSession && pending.has(`completion:${selectedPairSession.id}`)
+  );
 
   useEffect(() => {
     setSelectedPairSessionId(null);
-    setTimerError(null);
-  }, [activeProjectId]);
+  }, [pairScope]);
 
   useEffect(() => {
     const activeSessions = pairSessions.filter(
@@ -106,49 +152,29 @@ export const XPModule: React.FC<XPModuleProps> = ({ onOpenTaskModal, onToggleCha
   }, [activeProjectId, pairSessions, selectedPairSessionId]);
 
 
+  const rotationSessionId = selectedPairSession?.id;
+  const rotationEndsAt = selectedPairSession?.timerStatus === 'RUNNING' ? selectedPairSession.timerEndsAt : null;
+  const timerSeconds = rotationTick?.scope === pairScope &&
+    rotationTick.sessionId === rotationSessionId && rotationTick.endsAt === rotationEndsAt
+    ? rotationTick.seconds : selectedPairSession?.timerRemainingSeconds ?? 25 * 60;
+
   useEffect(() => {
+    if (!rotationSessionId || !rotationEndsAt) return;
+
+    const endsAt = new Date(rotationEndsAt).getTime();
     const updateRemainingTime = () => {
-      if (!selectedPairSession) {
-        setTimerSeconds(25 * 60);
-        return;
-      }
-
-      if (
-        selectedPairSession.timerStatus === 'RUNNING' &&
-        selectedPairSession.timerEndsAt
-      ) {
-        const endsAt = new Date(selectedPairSession.timerEndsAt).getTime();
-
-        if (!Number.isFinite(endsAt)) {
-          setTimerSeconds(0);
-          return;
-        }
-
-        const remaining = Math.max(
-          0,
-          Math.ceil((endsAt - Date.now()) / 1000)
-        );
-
-        setTimerSeconds(remaining);
-        return;
-      }
-
-      setTimerSeconds(
-        selectedPairSession.timerRemainingSeconds ?? 25 * 60
-      );
+      setRotationTick({
+        scope: pairScope,
+        sessionId: rotationSessionId,
+        endsAt: rotationEndsAt,
+        seconds: Math.max(0, Math.ceil((endsAt - Date.now()) / 1000)),
+      });
     };
 
     updateRemainingTime();
-
     const interval = setInterval(updateRemainingTime, 1000);
-
     return () => clearInterval(interval);
-  }, [
-    selectedPairSession?.id,
-    selectedPairSession?.timerStatus,
-    selectedPairSession?.timerEndsAt,
-    selectedPairSession?.timerRemainingSeconds,
-  ]);
+  }, [pairScope, rotationSessionId, rotationEndsAt]);
 
   useEffect(() => {
     const interval = setInterval(() => {
@@ -200,7 +226,9 @@ export const XPModule: React.FC<XPModuleProps> = ({ onOpenTaskModal, onToggleCha
   const handleTimerAction = async (
     action: 'start' | 'pause' | 'resume' | 'reset' | 'rotate'
   ) => {
-    if (!selectedPairSession || timerBusy) return;
+    if (!selectedPairSession) return;
+    const { id } = selectedPairSession;
+    if (pairOperations.has('rotation') || pairOperations.has(`completion:${id}`)) return;
 
     if (action === 'rotate') {
       const confirmed = window.confirm(
@@ -209,64 +237,31 @@ export const XPModule: React.FC<XPModuleProps> = ({ onOpenTaskModal, onToggleCha
       if (!confirmed) return;
     }
 
-    setTimerBusy(true);
-    setTimerError(null);
-
-    try {
-      await updatePairTimer(selectedPairSession.id, action);
-    } catch (error) {
-      setTimerError(
-        error instanceof Error
-          ? error.message
-          : 'Não foi possível atualizar o temporizador.'
-      );
-    } finally {
-      setTimerBusy(false);
-    }
+    await executePairOperation(
+      'rotation', 'rotation', () => updatePairTimer(id, action), 'Não foi possível atualizar o temporizador.'
+    );
   };
 
-  const [sessionTimerBusy, setSessionTimerBusy] = useState(false);
   const [sessionClockNow, setSessionClockNow] = useState(() => Date.now());
-  const [sessionTimerError, setSessionTimerError] = useState<string | null>(null);
 
   const handleSessionTimerAction = async (
     action: 'pause' | 'resume'
   ) => {
-    if (!selectedPairSession || sessionTimerBusy) return;
+    if (!selectedPairSession) return;
+    const { id } = selectedPairSession;
+    if (pairOperations.has(`completion:${id}`)) return;
 
-    setSessionTimerBusy(true);
-    setSessionTimerError(null);
-
-    try {
-      await updateSessionTimer(selectedPairSession.id, action);
-    } catch (error) {
-      setSessionTimerError(
-        error instanceof Error
-          ? error.message
-          : 'Não foi possível atualizar o cronômetro da sessão.'
-      );
-    } finally {
-      setSessionTimerBusy(false);
-    }
+    await executePairOperation(
+      'effective', 'effective', () => updateSessionTimer(id, action),
+      'Não foi possível atualizar o cronômetro da sessão.'
+    );
   };
 
   const handleCompletePairSession = async (sessionId: string) => {
-    if (completingSessionId !== null) return;
-
-    setCompletingSessionId(sessionId);
-    setPairCompletionError(null);
-
-    try {
-      await updatePairStatus(sessionId, 'COMPLETED');
-    } catch (error) {
-      setPairCompletionError(
-        error instanceof Error
-          ? error.message
-          : 'Não foi possível concluir a sessão.'
-      );
-    } finally {
-      setCompletingSessionId(null);
-    }
+    await executePairOperation(
+      `completion:${sessionId}`, 'completion', () => completePairSession(sessionId),
+      'Não foi possível concluir a sessão.'
+    );
   };
 
   const handleStartPair = async (e: React.FormEvent) => {
@@ -457,7 +452,7 @@ export const XPModule: React.FC<XPModuleProps> = ({ onOpenTaskModal, onToggleCha
               <div className="flex gap-2">
                 <button
                   type="button"
-                  disabled={!selectedPairSession || timerBusy}
+                  disabled={!selectedPairSession || timerBusy || selectedPairCompleting}
                   onClick={() => {
                     if (!selectedPairSession) return;
                     const action =
@@ -489,7 +484,7 @@ export const XPModule: React.FC<XPModuleProps> = ({ onOpenTaskModal, onToggleCha
                 </button>
                 <button
                   type="button"
-                  disabled={!selectedPairSession || timerBusy}
+                  disabled={!selectedPairSession || timerBusy || selectedPairCompleting}
                   onClick={() => void handleTimerAction('reset')}
                   className={`${secondaryButton} disabled:cursor-not-allowed disabled:opacity-50`}
                 >
@@ -591,30 +586,26 @@ export const XPModule: React.FC<XPModuleProps> = ({ onOpenTaskModal, onToggleCha
                           className={`rounded-full border px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide ${
                             session.status === 'ACTIVE'
                               ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                              : session.status === 'PAUSED'
-                                ? 'border-amber-200 bg-amber-50 text-amber-700'
-                                : session.status === 'CANCELLED'
-                                  ? 'border-rose-200 bg-rose-50 text-rose-700'
-                                  : 'border-slate-200 bg-slate-100 text-slate-600'
+                              : session.status === 'CANCELLED'
+                                ? 'border-rose-200 bg-rose-50 text-rose-700'
+                                : 'border-slate-200 bg-slate-100 text-slate-600'
                           }`}
                         >
                           {session.status === 'ACTIVE'
                             ? 'Em Andamento'
-                            : session.status === 'PAUSED'
-                              ? 'Pausada'
-                              : session.status === 'CANCELLED'
-                                ? 'Cancelada'
-                                : 'Concluída'}
+                            : session.status === 'CANCELLED'
+                              ? 'Cancelada'
+                              : 'Concluída'}
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50 p-3">
                         <div className="flex min-w-0 items-center gap-2">
                           <img src={driver?.avatar} alt="" className="h-9 w-9 rounded-full border border-blue-200 object-cover" />
-                          <div className="min-w-0"><div className="truncate text-xs font-semibold text-slate-800">{driver?.name}</div><div className="text-[10px] font-bold uppercase text-[#2563EB]">Piloto (Driver)</div></div>
+                          <div className="min-w-0"><div className="truncate text-xs font-semibold text-slate-800">{getPairParticipantName(session.status, session.driverName, driver?.name)}</div><div className="text-[10px] font-bold uppercase text-[#2563EB]">Piloto (Driver)</div></div>
                         </div>
                         <span className="text-lg font-bold text-slate-400">⇄</span>
                         <div className="flex min-w-0 items-center gap-2 text-right">
-                          <div className="min-w-0"><div className="truncate text-xs font-semibold text-slate-800">{navigator?.name}</div><div className="text-[10px] font-bold uppercase text-violet-700">Copiloto (Navigator)</div></div>
+                          <div className="min-w-0"><div className="truncate text-xs font-semibold text-slate-800">{getPairParticipantName(session.status, session.navigatorName, navigator?.name)}</div><div className="text-[10px] font-bold uppercase text-violet-700">Copiloto (Navigator)</div></div>
                           <img src={navigator?.avatar} alt="" className="h-9 w-9 rounded-full border border-violet-200 object-cover" />
                         </div>
                       </div>
@@ -654,7 +645,7 @@ export const XPModule: React.FC<XPModuleProps> = ({ onOpenTaskModal, onToggleCha
                                     ? 'pause'
                                     : 'resume'
                                 )}
-                                disabled={sessionTimerBusy || completingSessionId !== null}
+                                disabled={sessionTimerBusy || pending.has(`completion:${session.id}`)}
                                 className="rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
                               >
                                 {sessionTimerBusy
@@ -685,10 +676,10 @@ export const XPModule: React.FC<XPModuleProps> = ({ onOpenTaskModal, onToggleCha
                           <button
                             type="button"
                             onClick={() => void handleCompletePairSession(session.id)}
-                            disabled={completingSessionId !== null}
+                            disabled={pending.has(`completion:${session.id}`)}
                             className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
                           >
-                            {completingSessionId === session.id
+                            {pending.has(`completion:${session.id}`)
                               ? 'Concluindo...'
                               : 'Concluir Sessão'}
                           </button>

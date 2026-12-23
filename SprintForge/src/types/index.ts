@@ -72,20 +72,34 @@ export interface PairSession {
   projectId: string;
   driverId: string;
   navigatorId: string;
+  driverName: string | null;
+  navigatorName: string | null;
+  branchName: string | null;
   featureName: string;
   startedAt: string;
+  completedAt: string | null;
   durationMinutes: number;
-  status: 'ACTIVE' | 'PAUSED' | 'COMPLETED' | 'CANCELLED';
+  status: 'ACTIVE' | 'COMPLETED' | 'CANCELLED';
   sessionTimerStatus: 'RUNNING' | 'PAUSED';
   sessionElapsedSeconds: number;
   sessionTimerStartedAt: string | null;
   sessionTimerVersion: number;
-  timerStatus?: 'IDLE' | 'RUNNING' | 'PAUSED';
-  timerRemainingSeconds?: number;
-  timerEndsAt?: string | null;
-  rotationCount?: number;
-  timerVersion?: number;
+  timerStatus: 'IDLE' | 'RUNNING' | 'PAUSED';
+  timerRemainingSeconds: number;
+  timerEndsAt: string | null;
+  rotationCount: number;
+  timerVersion: number;
 }
+
+export type PairSessionRecord = Omit<PairSession,
+  'featureName' | 'completedAt' | 'driverName' | 'navigatorName' | 'branchName'
+> & {
+  taskTitle: string;
+  driverName: string;
+  navigatorName: string;
+  branchName: string;
+  completedAt?: string | null;
+};
 
 export type TddExecutionStatus =
   | 'NOT_RUN'

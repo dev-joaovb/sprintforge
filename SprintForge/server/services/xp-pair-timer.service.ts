@@ -55,6 +55,14 @@ export function pausePairTimer(
   };
 }
 
+export function finishPairTimer(timer: PairTimerState, now: Date): PairTimerState {
+  return {
+    timerStatus: timer.timerStatus === 'RUNNING' ? 'PAUSED' : timer.timerStatus,
+    timerRemainingSeconds: getRemainingSeconds(timer, now),
+    timerEndsAt: null,
+  };
+}
+
 export function resumePairTimer(
   timer: PairTimerState,
   now: Date = new Date()

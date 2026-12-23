@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef, useLayoutEffect } from 'react';
 import confetti from 'canvas-confetti';
 import { useAuth } from './AuthContext';
 import {
@@ -22,6 +22,11 @@ import {
 import { calculateDiagnosticResult } from '../data/diagnosticQuestions';
 import { generateProjectPdfReport } from '../utils/pdfGenerator';
 import { api } from '../services/api';
+import {
+  applyPairSessionToCache, confirmPairSessionCompletion, mapPairSession, mapProjectPairSessions,
+  mergePairSessionLoad, readPairSessionCache,
+  type PairSessionCache, type PairSessionIdentity,
+} from './pair-session-state';
 
 interface ProjectContextType {
   projects: Project[];
@@ -87,8 +92,9 @@ interface ProjectContextType {
   deleteTask: (taskId: string) => Promise<void>;
 
   // XP Actions
+  pairScope: { identity: PairSessionIdentity; projectId: string };
   addPairSession: (driverId: string, navigatorId: string, featureName: string, durationMinutes: number) => Promise<void>;
-  updatePairStatus: (id: string, status: 'ACTIVE' | 'PAUSED' | 'COMPLETED') => Promise<void>;
+  completePairSession: (id: string) => Promise<void>;
   updatePairTimer: (
     id: string,
     action: 'start' | 'pause' | 'resume' | 'reset' | 'rotate'
@@ -146,8 +152,28 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [teamMembers] = useState<TeamMember[]>([]);
-  const [pairSessions, setPairSessions] = useState<PairSession[]>([]);
-  const pairSessionsRevisionRef = useRef(0);
+  const pairUserId = currentUser?.id ?? null;
+  const pairIdentity = useMemo(() => ({ userId: pairUserId }), [pairUserId]);
+  const [pairCache, setPairCache] = useState<PairSessionCache>(() => ({
+    owner: pairIdentity, sessions: [], revision: 0,
+  }));
+  const visiblePairCache = readPairSessionCache(pairCache, pairIdentity);
+  const pairScope = useMemo(() => ({ identity: pairIdentity, projectId: activeProjectId }), [pairIdentity, activeProjectId]);
+  const currentPairScope = useRef<typeof pairScope | null>(null);
+  const confirmedPairCache = useRef(pairCache);
+
+  useLayoutEffect(() => {
+    confirmedPairCache.current = pairCache;
+  }, [pairCache]);
+
+  useLayoutEffect(() => {
+    setPairCache((cache) => readPairSessionCache(cache, pairIdentity));
+  }, [pairIdentity]);
+
+  useLayoutEffect(() => {
+    currentPairScope.current = pairScope;
+    return () => { currentPairScope.current = null; };
+  }, [pairScope]);
   const [tddTests, setTddTests] = useState<TddTestCase[]>([]);
   const tddRevisionRef = useRef(0);
   const [tddLoadError, setTddLoadError] = useState<string | null>(null);
@@ -387,22 +413,17 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   // Restore Pair Programming sessions from PostgreSQL.
   useEffect(() => {
-    if (!activeProjectId || !currentUser) {
-      setPairSessions([]);
-      return;
-    }
+    const { identity, projectId } = pairScope;
+    if (!projectId || !identity.userId) return;
 
     let cancelled = false;
-    const requestRevision = pairSessionsRevisionRef.current;
+    const requestRevision = visiblePairCache.revision;
 
     const loadPairSessions = async () => {
       try {
-        const res = await api.xp.getPairSessions(activeProjectId);
+        const res = await api.xp.getPairSessions(projectId);
 
-        if (
-          cancelled ||
-          requestRevision !== pairSessionsRevisionRef.current
-        ) return;
+        if (cancelled || currentPairScope.current !== pairScope) return;
 
         if (!res.success || !Array.isArray(res.data?.sessions)) {
           console.error(
@@ -412,34 +433,8 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
           return;
         }
 
-        const sessions: PairSession[] = res.data.sessions
-          .filter((session: any) => session.projectId === activeProjectId)
-          .map((session: any) => ({
-            id: session.id,
-            projectId: session.projectId,
-            driverId: session.driverId,
-            navigatorId: session.navigatorId,
-            featureName: session.taskTitle,
-            startedAt: session.startedAt,
-            durationMinutes: session.durationMinutes ?? 0,
-            status: session.status as PairSession['status'],
-            sessionTimerStatus: session.sessionTimerStatus ?? 'PAUSED',
-            sessionElapsedSeconds: session.sessionElapsedSeconds ?? 0,
-            sessionTimerStartedAt: session.sessionTimerStartedAt ?? null,
-            sessionTimerVersion: session.sessionTimerVersion ?? 0,
-            timerStatus: session.timerStatus ?? 'IDLE',
-            timerRemainingSeconds: session.timerRemainingSeconds ?? 1500,
-            timerEndsAt: session.timerEndsAt ?? null,
-            rotationCount: session.rotationCount ?? 0,
-            timerVersion: session.timerVersion ?? 0,
-          }));
-
-        setPairSessions((prev) => [
-          ...prev.filter(
-            (session) => session.projectId !== activeProjectId
-          ),
-          ...sessions,
-        ]);
+        const response = mapProjectPairSessions(res.data.sessions, projectId);
+        setPairCache((cache) => mergePairSessionLoad(cache, identity, projectId, response, requestRevision));
       } catch (error) {
         if (!cancelled) {
           console.error('Error loading XP pair sessions:', error);
@@ -452,7 +447,7 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => {
       cancelled = true;
     };
-  }, [activeProjectId, currentUser?.id]);
+  }, [pairScope]);
 
   // XP-05: carregar testes TDD persistidos no projeto ativo.
   useEffect(() => {
@@ -585,8 +580,8 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return [];
   }, [activeProject, currentUser]);
 
-  const activeProjectPairSessions = pairSessions.filter(
-    (p) => p.projectId === (activeProject?.id || activeProjectId)
+  const activeProjectPairSessions = visiblePairCache.sessions.filter(
+    (session) => session.projectId === pairScope.projectId
   );
   const activeProjectTddTests = tddTests.filter(
     (t) => t.projectId === (activeProject?.id || activeProjectId)
@@ -1138,6 +1133,13 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   // XP Actions
+  const isCurrentPairScope = () => currentPairScope.current === pairScope && !!pairScope.identity.userId;
+
+  const applyPairSession = (session: PairSession) => {
+    if (!isCurrentPairScope() || session.projectId !== pairScope.projectId) return;
+    setPairCache((cache) => applyPairSessionToCache(cache, pairScope.identity, session));
+  };
+
   const addPairSession = async (
     driverId: string,
     navigatorId: string,
@@ -1158,142 +1160,67 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
       durationMinutes,
     });
 
-    if (!res.success || !res.data?.session) {
+    if (!isCurrentPairScope()) return;
+    const session = res.success ? mapPairSession(res.data?.session, 'mutation') : null;
+    if (session?.projectId !== pairScope.projectId || session.status !== 'ACTIVE') {
       throw new Error(res.message || 'Não foi possível criar a sessão de pareamento.');
     }
-
-    const s = res.data.session;
-    pairSessionsRevisionRef.current += 1;
-    setPairSessions((prev) => [
-      {
-        id: s.id,
-        projectId: s.projectId,
-        driverId: s.driverId,
-        navigatorId: s.navigatorId,
-        featureName: s.taskTitle,
-        startedAt: s.startedAt,
-        durationMinutes: s.durationMinutes,
-        status: s.status,
-        sessionTimerStatus: s.sessionTimerStatus,
-        sessionElapsedSeconds: s.sessionElapsedSeconds,
-        sessionTimerStartedAt: s.sessionTimerStartedAt,
-        sessionTimerVersion: s.sessionTimerVersion,
-        timerStatus: s.timerStatus,
-        timerRemainingSeconds: s.timerRemainingSeconds,
-        timerEndsAt: s.timerEndsAt,
-        rotationCount: s.rotationCount,
-        timerVersion: s.timerVersion,
-      },
-      ...prev,
-    ]);
+    applyPairSession(session);
   };
 
-  const updatePairStatus = async (
-    id: string,
-    status: 'ACTIVE' | 'PAUSED' | 'COMPLETED'
-  ): Promise<void> => {
-    if (status !== 'COMPLETED') {
-      pairSessionsRevisionRef.current += 1;
-      setPairSessions((prev) =>
-        prev.map((session) =>
-          session.id === id ? { ...session, status } : session
-        )
-      );
-      return;
-    }
+  const completePairSession = async (id: string): Promise<void> => {
+    if (!isCurrentPairScope()) return;
 
-    const response = await api.xp.completePairSession(id);
+    const getLatest = () => readPairSessionCache(confirmedPairCache.current, pairScope.identity).sessions
+      .find((session) => session.id === id && session.projectId === pairScope.projectId);
+    const current = getLatest();
+    const before = current?.status === 'ACTIVE' ? {
+      id: current.id,
+      projectId: current.projectId,
+      sessionTimerVersion: current.sessionTimerVersion,
+      timerVersion: current.timerVersion,
+    } : null;
 
-    if (!response.success || !response.data?.session) {
-      throw new Error(
-        response.message || 'Não foi possível concluir a sessão.'
-      );
-    }
-
-    const completedSession = response.data.session;
-
-    if (completedSession.status !== 'COMPLETED') {
-      throw new Error('O servidor não confirmou a conclusão da sessão.');
-    }
-
-    pairSessionsRevisionRef.current += 1;
-    setPairSessions((prev) =>
-      prev.map((session) =>
-        session.id === id
-          ? {
-              ...session,
-              status: 'COMPLETED',
-              sessionTimerStatus: completedSession.sessionTimerStatus,
-              sessionElapsedSeconds: completedSession.sessionElapsedSeconds,
-              sessionTimerStartedAt: completedSession.sessionTimerStartedAt,
-              sessionTimerVersion: completedSession.sessionTimerVersion,
-            }
-          : session
-      )
+    const response = before ? await api.xp.completePairSession(id) : null;
+    const result = await confirmPairSessionCompletion(
+      pairScope.projectId, id, response, api.xp.getPairSessions, isCurrentPairScope, before, getLatest
     );
+
+    if (!isCurrentPairScope()) return;
+    if (result.session) applyPairSession(result.session);
+    if (result.error) throw new Error(result.error);
   };
 
   const updatePairTimer = async (
     id: string,
     action: 'start' | 'pause' | 'resume' | 'reset' | 'rotate'
   ): Promise<void> => {
+    if (!isCurrentPairScope()) return;
     const response = await api.xp.updatePairTimer(id, action);
 
-    if (!response.success || !response.data?.session) {
-      throw new Error(
-        response.message || 'Não foi possível atualizar o temporizador.'
-      );
+    if (!isCurrentPairScope()) return;
+    const session = response.success ? mapPairSession(response.data?.session, 'mutation') : null;
+    if (session?.id !== id || session.projectId !== pairScope.projectId) {
+      throw new Error(response.message || 'Não foi possível atualizar o temporizador.');
     }
 
-    const updatedSession = response.data.session;
-
-    pairSessionsRevisionRef.current += 1;
-    setPairSessions((prev) =>
-      prev.map((session) =>
-        session.id === id
-          ? {
-              ...session,
-              driverId: updatedSession.driverId,
-              navigatorId: updatedSession.navigatorId,
-              timerStatus: updatedSession.timerStatus,
-              timerRemainingSeconds: updatedSession.timerRemainingSeconds,
-              timerEndsAt: updatedSession.timerEndsAt,
-              rotationCount: updatedSession.rotationCount,
-              timerVersion: updatedSession.timerVersion,
-            }
-          : session
-      )
-    );
+    applyPairSession(session);
   };
 
   const updateSessionTimer = async (
     id: string,
     action: 'pause' | 'resume'
   ): Promise<void> => {
+    if (!isCurrentPairScope()) return;
     const response = await api.xp.updateSessionTimer(id, action);
 
-    if (!response.success || !response.data?.session) {
-      throw new Error(
-        response.message || 'Não foi possível atualizar o cronômetro da sessão.'
-      );
+    if (!isCurrentPairScope()) return;
+    const session = response.success ? mapPairSession(response.data?.session, 'mutation') : null;
+    if (session?.id !== id || session.projectId !== pairScope.projectId) {
+      throw new Error(response.message || 'Não foi possível atualizar o cronômetro da sessão.');
     }
 
-    const updatedSession = response.data.session;
-
-    pairSessionsRevisionRef.current += 1;
-    setPairSessions((prev) =>
-      prev.map((session) =>
-        session.id === id
-          ? {
-              ...session,
-              sessionTimerStatus: updatedSession.sessionTimerStatus,
-              sessionElapsedSeconds: updatedSession.sessionElapsedSeconds,
-              sessionTimerStartedAt: updatedSession.sessionTimerStartedAt,
-              sessionTimerVersion: updatedSession.sessionTimerVersion,
-            }
-          : session
-      )
-    );
+    applyPairSession(session);
   };
 
   const mapTddRecord = (test: any): TddTestCase => ({
@@ -1813,8 +1740,9 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
         updateTask,
         moveTaskStatus,
         deleteTask,
+        pairScope,
         addPairSession,
-        updatePairStatus,
+        completePairSession,
         updatePairTimer,
         updateSessionTimer,
         addTddTest,

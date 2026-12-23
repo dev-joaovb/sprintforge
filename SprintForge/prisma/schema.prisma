@@ -299,6 +299,7 @@ model PairSession {
   status          PairSessionStatus @default(ACTIVE)
   startedAt             DateTime          @default(now())
   durationMinutes       Int               @default(0)
+  completedAt           DateTime?
 
   // XP-07: Cronômetro independente da sessão
   sessionTimerStatus      SessionTimerStatus @default(RUNNING)
