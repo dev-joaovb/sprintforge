@@ -1,3 +1,4 @@
+import type { PairSessionRecord } from '../types';
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios';
 
 /**
@@ -88,6 +89,8 @@ export interface ApiResponse<T = any> {
   success: boolean;
   message?: string;
   data?: T;
+  status?: number;
+  code?: string;
 }
 
 /**
@@ -102,6 +105,8 @@ async function handle<T>(requestPromise: Promise<any>): Promise<ApiResponse<T>> 
       success: false,
       message: err.message || 'Erro na comunicação com a API.',
       data: err.data,
+      status: err.status,
+      code: err.data?.code,
     };
   }
 }
@@ -232,25 +237,25 @@ export const api = {
   // 4. XP MODULE API
   xp: {
     getPairSessions: (projectId: string) =>
-      handle<{ sessions: any[] }>(
+      handle<{ sessions: PairSessionRecord[] }>(
         apiClient.get(`/xp/pair/${projectId}`)
       ),
 
     createPairSession: (sessionData: any) =>
-      handle<{ session: any }>(
+      handle<{ session: PairSessionRecord }>(
         apiClient.post('/xp/pair', sessionData)
       ),
 
     completePairSession: (id: string) =>
-    handle<{ session: any }>(
-      apiClient.patch(`/xp/pair/${id}/complete`)
-    ),
+      handle<{ session: PairSessionRecord }>(
+        apiClient.patch(`/xp/pair/${id}/complete`)
+      ),
 
     updatePairTimer: (
       id: string,
       action: 'start' | 'pause' | 'resume' | 'reset' | 'rotate'
     ) =>
-      handle<{ session: any }>(
+      handle<{ session: PairSessionRecord }>(
         apiClient.post(`/xp/pair/${id}/timer/${action}`)
       ),
 
@@ -258,7 +263,7 @@ export const api = {
       id: string,
       action: 'pause' | 'resume'
     ) =>
-      handle<{ session: any }>(
+      handle<{ session: PairSessionRecord }>(
         apiClient.post(`/xp/pair/${id}/session-timer/${action}`)
       ),
 
