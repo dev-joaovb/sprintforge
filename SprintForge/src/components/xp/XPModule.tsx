@@ -35,6 +35,7 @@ export const XPModule: React.FC<XPModuleProps> = ({ onOpenTaskModal, onToggleCha
   const [tddBusy, setTddBusy] = useState(false);
   const [tddError, setTddError] = useState<string | null>(null);
   const [runningTddId, setRunningTddId] = useState<string | null>(null);
+  const [historyFilter, setHistoryFilter] = useState<'ALL' | 'COMPLETED' | 'CANCELLED'>('ALL');
 
   const handleAdvanceTdd = async (id: string) => {
     if (tddBusy || runningTddId !== null) return;
@@ -213,6 +214,21 @@ export const XPModule: React.FC<XPModuleProps> = ({ onOpenTaskModal, onToggleCha
     return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
   };
 
+  const formatSessionDate = (value: string | null | undefined) => {
+    if (!value) return 'Não informada';
+
+    const date = new Date(value);
+
+    if (!Number.isFinite(date.getTime())) {
+      return 'Data indisponível';
+    }
+
+    return date.toLocaleString('pt-BR', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    });
+  };
+
   const [newTestFeature, setNewTestFeature] = useState('');
   const [newTestName, setNewTestName] = useState('');
   const [newTestCode, setNewTestCode] = useState('');
@@ -350,6 +366,19 @@ export const XPModule: React.FC<XPModuleProps> = ({ onOpenTaskModal, onToggleCha
     ? Math.round((passedTests / executedTests.length) * 100)
     : 0;
   const activePairs = pairSessions.filter((p) => p.status === 'ACTIVE').length;
+  const projectPairSessions = useMemo(
+    () => pairSessions.filter((session) => session.projectId === activeProjectId),
+    [pairSessions, activeProjectId]
+  );
+  const activePairSessions = projectPairSessions.filter(
+    (session) => session.status === 'ACTIVE'
+  );
+  const historicalPairSessions = projectPairSessions.filter(
+    (session) => session.status !== 'ACTIVE'
+  );
+  const visibleHistoricalSessions = historicalPairSessions.filter(
+    (session) => historyFilter === 'ALL' || session.status === historyFilter
+  );
 
   const tabs = [
     { id: 'PAIR', label: 'Pair Programming', icon: Users, detail: 'Tracker' },
@@ -563,19 +592,19 @@ export const XPModule: React.FC<XPModuleProps> = ({ onOpenTaskModal, onToggleCha
 
           <section className={`${card} space-y-5`}>
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h3 className="flex items-center gap-2 text-base font-bold text-slate-900"><Users className="h-5 w-5 text-[#2563EB]" /> Duplas Ativas & Histórico de Pareamento</h3>
-              <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{pairSessions.length} sessões</span>
+              <h3 className="flex items-center gap-2 text-base font-bold text-slate-900"><Users className="h-5 w-5 text-[#2563EB]" /> Sessões Ativas de Pareamento</h3>
+              <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{activePairSessions.length} ativas</span>
             </div>
-            {pairSessions.length === 0 ? (
+            {activePairSessions.length === 0 ? (
               <div className="space-y-3 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-8 text-center">
                 <Users className="mx-auto h-8 w-8 text-blue-400" />
-                <h4 className="text-sm font-bold text-slate-800">Nenhuma Sessão de Pareamento Registrada</h4>
-                <p className="mx-auto max-w-sm text-xs leading-relaxed text-slate-500">Este projeto ainda não possui sessões de Pair Programming. Clique em Nova Dupla acima para registrar os desenvolvedores.</p>
+                <h4 className="text-sm font-bold text-slate-800">Nenhuma Sessão Ativa</h4>
+                <p className="mx-auto max-w-sm text-xs leading-relaxed text-slate-500">Não há sessões de Pair Programming em andamento neste projeto. Você pode iniciar uma nova dupla acima ou consultar o histórico abaixo.</p>
                 <button onClick={() => setShowPairForm(true)} className={primaryButton}>Iniciar Primeira Dupla</button>
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                {pairSessions.map((session) => {
+                {activePairSessions.map((session) => {
                   const driver = teamMembers.find((m) => m.id === session.driverId);
                   const navigator = teamMembers.find((m) => m.id === session.navigatorId);
                   return (
@@ -691,6 +720,184 @@ export const XPModule: React.FC<XPModuleProps> = ({ onOpenTaskModal, onToggleCha
               </div>
             )}
           </section>
+          <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">Histórico de sessões</h3>
+                <p className="text-sm text-slate-500">
+                  {historicalPairSessions.length} sessões encerradas neste projeto
+                </p>
+              </div>
+              <select
+                value={historyFilter}
+                onChange={(event) => setHistoryFilter(
+                  event.target.value as 'ALL' | 'COMPLETED' | 'CANCELLED'
+                )}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+                aria-label="Filtrar histórico de sessões"
+              >
+                <option value="ALL">Todas</option>
+                <option value="COMPLETED">Concluídas</option>
+                <option value="CANCELLED">Canceladas</option>
+              </select>
+            </div>
+
+            {historicalPairSessions.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center">
+                <p className="font-semibold text-slate-700">Nenhuma sessão no histórico</p>
+                <p className="mt-1 text-sm text-slate-500">
+                  Sessões concluídas ou canceladas aparecerão aqui.
+                </p>
+              </div>
+            ) : visibleHistoricalSessions.length === 0 ? (
+              <p className="rounded-xl bg-slate-50 p-5 text-center text-sm text-slate-500">
+                Nenhuma sessão corresponde ao filtro selecionado.
+              </p>
+            ) : (
+              <div className="space-y-4">
+                {visibleHistoricalSessions.map((session) => {
+                  const driver = teamMembers.find((member) => member.id === session.driverId);
+                  const navigator = teamMembers.find((member) => member.id === session.navigatorId);
+                  const sessionTests = tddTests.filter(
+                    (test) =>
+                      test.projectId === activeProjectId &&
+                      test.pairSessionId === session.id
+                  );
+                  const countStatus = (status: string) =>
+                    sessionTests.filter((test) => test.executionStatus === status).length;
+
+                  return (
+                    <article
+                      key={session.id}
+                      className="space-y-4 rounded-xl border border-slate-200 p-4"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <h4 className="font-bold text-slate-900">{session.featureName}</h4>
+                          <p className="mt-1 text-xs text-slate-500">
+                            {session.status === 'COMPLETED' ? 'Concluída' : 'Cancelada'}
+                          </p>
+                        </div>
+                        <span className={`rounded-full px-3 py-1 text-xs font-bold ${
+                          session.status === 'COMPLETED'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}>
+                          {session.status === 'COMPLETED' ? 'Concluída' : 'Cancelada'}
+                        </span>
+                      </div>
+
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <div className="rounded-lg bg-blue-50/70 p-3">
+                          <p className="text-xs font-semibold uppercase text-blue-700">Driver</p>
+                          <p className="mt-1 text-sm font-medium text-slate-800">
+                            {getPairParticipantName(session.status, session.driverName, driver?.name)}
+                          </p>
+                        </div>
+                        <div className="rounded-lg bg-violet-50/70 p-3">
+                          <p className="text-xs font-semibold uppercase text-violet-700">Navigator</p>
+                          <p className="mt-1 text-sm font-medium text-slate-800">
+                            {getPairParticipantName(session.status, session.navigatorName, navigator?.name)}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                        <div>
+                          <p className="text-xs text-slate-500">Início</p>
+                          <p className="mt-1 text-sm font-medium text-slate-800">
+                            {formatSessionDate(session.startedAt)}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-xs text-slate-500">Encerramento</p>
+                          <p className="mt-1 text-sm font-medium text-slate-800">
+                            {formatSessionDate(session.completedAt)}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-xs text-slate-500">Duração planejada</p>
+                          <p className="mt-1 text-sm font-medium text-slate-800">
+                            {session.durationMinutes} min
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-xs text-slate-500">Tempo efetivo</p>
+                          <p className="mt-1 text-sm font-medium text-slate-800">
+                            {formatTimer(getSessionElapsedSeconds(session))}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="space-y-3 rounded-lg bg-slate-50 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-sm font-bold text-slate-800">Resumo TDD</p>
+                          <span className="text-xs text-slate-500">
+                            {sessionTests.length} testes vinculados
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                          {([
+                            ['PASS', 'Aprovados', 'text-emerald-700'],
+                            ['FAIL', 'Falhas', 'text-red-700'],
+                            ['ERROR', 'Erros', 'text-orange-700'],
+                            ['TIMEOUT', 'Timeout', 'text-amber-700'],
+                            ['NOT_RUN', 'Não executados', 'text-slate-600'],
+                            ['RUNNING', 'Em execução', 'text-blue-700'],
+                          ] as const).map(([status, label, color]) => (
+                            <div key={status} className="rounded-lg bg-white p-2">
+                              <p className={`text-lg font-bold ${color}`}>
+                                {countStatus(status)}
+                              </p>
+                              <p className="text-xs text-slate-500">{label}</p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <details className="rounded-lg border border-slate-200">
+                        <summary className="cursor-pointer px-3 py-3 text-sm font-semibold text-slate-700">
+                          Consultar resultados individuais ({sessionTests.length})
+                        </summary>
+                        <div className="space-y-3 border-t border-slate-200 p-3">
+                          {sessionTests.length === 0 ? (
+                            <p className="text-sm text-slate-500">
+                              Nenhum teste TDD vinculado a esta sessão.
+                            </p>
+                          ) : sessionTests.map((test) => (
+                            <div key={test.id} className="rounded-lg bg-slate-50 p-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <p className="text-sm font-semibold text-slate-800">
+                                  {test.testName}
+                                </p>
+                                <span className="text-xs font-bold text-slate-600">
+                                  {test.executionStatus}
+                                </span>
+                              </div>
+                              <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
+                                <span>
+                                  Duração: {test.executionTimeMs === null
+                                    ? 'Não informada'
+                                    : `${test.executionTimeMs} ms`}
+                                </span>
+                                <span>Última execução: {formatSessionDate(test.lastRunAt)}</span>
+                              </div>
+                              {test.executionError && (
+                                <p className="mt-2 whitespace-pre-wrap break-words rounded-md bg-red-50 p-2 text-xs text-red-700">
+                                  {test.executionError}
+                                </p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
         </div>
       )}
 
