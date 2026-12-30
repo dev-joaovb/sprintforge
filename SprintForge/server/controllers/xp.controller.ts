@@ -20,6 +20,11 @@ import {
 } from '../services/xp-session-timer.prisma';
 
 import {
+  extendPairSession,
+  SessionExtensionError,
+} from '../services/xp-session-extension.prisma';
+
+import {
   createTddTest,
   advanceTddCycle,
   TddError,
@@ -321,6 +326,41 @@ export class XpController {
     }
   }
 
+
+  static async extendPairSession(
+    req: AuthenticatedRequest,
+    res: Response
+  ) {
+    try {
+      if (!req.user?.id) {
+        return res.status(401).json({
+          success: false,
+          message: 'Usuário não autenticado.',
+        });
+      }
+
+      const session = await extendPairSession(req.params.id, req.user);
+
+      return res.status(200).json({
+        success: true,
+        data: { session },
+      });
+    } catch (error) {
+      if (error instanceof SessionExtensionError) {
+        return res.status(error.statusCode).json({
+          success: false,
+          message: error.message,
+        });
+      }
+
+      console.error('Erro ao prorrogar sessão XP:', error);
+
+      return res.status(500).json({
+        success: false,
+        message: 'Erro interno ao prorrogar a sessão.',
+      });
+    }
+  }
 
   static async handleSessionTimer(
     req: AuthenticatedRequest,

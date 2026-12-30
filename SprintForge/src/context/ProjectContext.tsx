@@ -103,6 +103,7 @@ interface ProjectContextType {
     id: string,
     action: 'pause' | 'resume'
   ) => Promise<void>;
+  extendPairSession: (id: string) => Promise<void>;
   addTddTest: (featureName: string, testName: string, codeSnippet?: string, pairSessionId?: string | null) => Promise<void>;
   toggleTddStatus: (id: string) => Promise<void>;
   runTddTest: (id: string) => Promise<void>;
@@ -1223,6 +1224,19 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
     applyPairSession(session);
   };
 
+  const extendPairSession = async (id: string): Promise<void> => {
+    if (!isCurrentPairScope()) return;
+    const response = await api.xp.extendPairSession(id);
+
+    if (!isCurrentPairScope()) return;
+    const session = response.success ? mapPairSession(response.data?.session, 'mutation') : null;
+    if (session?.id !== id || session.projectId !== pairScope.projectId) {
+      throw new Error(response.message || 'Não foi possível prorrogar a sessão.');
+    }
+
+    applyPairSession(session);
+  };
+
   const mapTddRecord = (test: any): TddTestCase => ({
     id: test.id,
     projectId: test.projectId,
@@ -1745,6 +1759,7 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
         completePairSession,
         updatePairTimer,
         updateSessionTimer,
+        extendPairSession,
         addTddTest,
         toggleTddStatus,
         runTddTest,

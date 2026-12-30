@@ -267,6 +267,11 @@ export const api = {
         apiClient.post(`/xp/pair/${id}/session-timer/${action}`)
       ),
 
+    extendPairSession: (id: string) =>
+      handle<{ session: PairSessionRecord }>(
+        apiClient.post(`/xp/pair/${id}/extend`)
+      ),
+
     createTddTest: (data: {
       projectId: string;
       featureName: string;
