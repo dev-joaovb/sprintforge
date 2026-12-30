@@ -207,7 +207,7 @@ export function mergePairSessionLoad(
   };
 }
 
-export type PairOperationKey = 'rotation' | 'effective' | `completion:${string}`;
+export type PairOperationKey = 'rotation' | 'effective' | `completion:${string}` | `extension:${string}`;
 
 export function createPairOperations() {
   const pending = new Map<PairOperationKey, symbol>();

@@ -13,11 +13,11 @@ import {
   HelpCircle, BarChart2,
 } from 'lucide-react';
 
-type PairOperationChannel = 'rotation' | 'effective' | 'completion';
+type PairOperationChannel = 'rotation' | 'effective' | 'completion' | 'extension';
 
 const emptyPairOperationView = {
   pending: new Set<PairOperationKey>(),
-  errors: { rotation: null, effective: null, completion: null } as Record<PairOperationChannel, string | null>,
+  errors: { rotation: null, effective: null, completion: null, extension: null } as Record<PairOperationChannel, string | null>,
 };
 
 interface XPModuleProps {
@@ -28,7 +28,7 @@ interface XPModuleProps {
 export const XPModule: React.FC<XPModuleProps> = ({ onOpenTaskModal, onToggleChat }) => {
   const {
     activeProjectId, teamMembers, pairSessions, addPairSession, completePairSession, updatePairTimer,
-    updateSessionTimer, pairScope,
+    updateSessionTimer, extendPairSession, pairScope,
     tddTests, tddLoadError, addTddTest, toggleTddStatus, runTddTest, ciBuilds,
   } = useProject();
 
@@ -91,6 +91,7 @@ export const XPModule: React.FC<XPModuleProps> = ({ onOpenTaskModal, onToggleCha
   const timerError = errors.rotation;
   const sessionTimerError = errors.effective;
   const pairCompletionError = errors.completion;
+  const pairExtensionError = errors.extension;
 
   useLayoutEffect(() => {
     pairOperations.activate();
@@ -274,9 +275,20 @@ export const XPModule: React.FC<XPModuleProps> = ({ onOpenTaskModal, onToggleCha
   };
 
   const handleCompletePairSession = async (sessionId: string) => {
+    if (pairOperations.has(`extension:${sessionId}`)) return;
+
     await executePairOperation(
       `completion:${sessionId}`, 'completion', () => completePairSession(sessionId),
       'Não foi possível concluir a sessão.'
+    );
+  };
+
+  const handleExtendPairSession = async (sessionId: string) => {
+    if (pairOperations.has(`completion:${sessionId}`)) return;
+
+    await executePairOperation(
+      `extension:${sessionId}`, 'extension', () => extendPairSession(sessionId),
+      'Não foi possível prorrogar a sessão.'
     );
   };
 
@@ -704,8 +716,28 @@ export const XPModule: React.FC<XPModuleProps> = ({ onOpenTaskModal, onToggleCha
                           </button>
                           <button
                             type="button"
+                            onClick={() => void handleExtendPairSession(session.id)}
+                            disabled={
+                              session.durationMinutes >= 90 ||
+                              pending.has(`extension:${session.id}`) ||
+                              pending.has(`completion:${session.id}`)
+                            }
+                            className="rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
+                            title={session.durationMinutes >= 90
+                              ? 'A sessão já atingiu o limite de 90 minutos.'
+                              : 'Adicionar 5 minutos à duração planejada.'}
+                          >
+                            {pending.has(`extension:${session.id}`)
+                              ? 'Prorrogando...'
+                              : 'Prorrogar +5 min'}
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => void handleCompletePairSession(session.id)}
-                            disabled={pending.has(`completion:${session.id}`)}
+                            disabled={
+                              pending.has(`completion:${session.id}`) ||
+                              pending.has(`extension:${session.id}`)
+                            }
                             className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             {pending.has(`completion:${session.id}`)
@@ -916,6 +948,15 @@ export const XPModule: React.FC<XPModuleProps> = ({ onOpenTaskModal, onToggleCha
           className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700"
         >
           {pairCompletionError}
+        </div>
+      )}
+
+      {pairExtensionError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700"
+        >
+          {pairExtensionError}
         </div>
       )}
 
